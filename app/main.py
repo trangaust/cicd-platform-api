@@ -3,11 +3,14 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from sqlalchemy.orm import Session
 from app.database import Base, engine, get_db
 from app.models import Build, Pipeline, Step
+from app.runner import cancel_build, create_build_for_pipeline, execute_next_step
 from app.schemas import (
+    BuildOut,
     HealthResponse,
     PipelineCreate,
     PipelineOut,
     PipelineUpdate,
+    TriggerBuildRequest,
     ValidateConfigRequest,
     ValidateConfigResponse,
 )
@@ -17,7 +20,7 @@ Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="CI/CD Platform API (Variant 6)",
-    version="0.1.0",
+    version="0.2.0",
     description="REST API для сквозных требований Т1, Т2, Т3 (ЛР №3, МГТУ СТАНКИН)",
 )
 validator = ConfigValidator()
@@ -144,3 +147,71 @@ def delete_pipeline(pipeline_id: int, db: Session = Depends(get_db)):
     db.delete(pipeline)
     db.commit()
     return {"message": f"Пайплайн {pipeline_id} удалён."}
+
+
+@app.post(
+    "/pipelines/{pipeline_id}/builds",
+    response_model=BuildOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["builds"],
+)
+def trigger_build(
+    pipeline_id: int,
+    payload: TriggerBuildRequest = TriggerBuildRequest(),
+    db: Session = Depends(get_db),
+):
+    pipeline = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
+    if not pipeline:
+        raise HTTPException(status_code=404, detail="Пайплайн не найден.")
+    return create_build_for_pipeline(db, pipeline, trigger_type=payload.trigger_type)
+
+
+@app.get(
+    "/pipelines/{pipeline_id}/builds", response_model=List[BuildOut], tags=["builds"]
+)
+def list_pipeline_builds(pipeline_id: int, db: Session = Depends(get_db)):
+    pipeline = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
+    if not pipeline:
+        raise HTTPException(status_code=404, detail="Пайплайн не найден.")
+    return (
+        db.query(Build)
+        .filter(Build.pipeline_id == pipeline_id)
+        .order_by(Build.number.desc())
+        .all()
+    )
+
+
+@app.get("/builds/{build_id}", response_model=BuildOut, tags=["builds"])
+def get_build(build_id: int, db: Session = Depends(get_db)):
+    build = db.query(Build).filter(Build.id == build_id).first()
+    if not build:
+        raise HTTPException(status_code=404, detail="Сборка не найдена.")
+    return build
+
+
+@app.post("/builds/{build_id}/run-next", response_model=BuildOut, tags=["builds"])
+def run_next_build_step(build_id: int, db: Session = Depends(get_db)):
+    build = db.query(Build).filter(Build.id == build_id).first()
+    if not build:
+        raise HTTPException(status_code=404, detail="Сборка не найдена.")
+    if build.status in ("SUCCESS", "FAILED", "CANCELLED"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Сборка уже завершена со статусом {build.status}.",
+        )
+    execute_next_step(db, build)
+    db.refresh(build)
+    return build
+
+
+@app.post("/builds/{build_id}/cancel", response_model=BuildOut, tags=["builds"])
+def cancel_active_build(build_id: int, db: Session = Depends(get_db)):
+    build = db.query(Build).filter(Build.id == build_id).first()
+    if not build:
+        raise HTTPException(status_code=404, detail="Сборка не найдена.")
+    if build.status in ("SUCCESS", "FAILED", "CANCELLED"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Нельзя отменить сборку со статусом {build.status}.",
+        )
+    return cancel_build(db, build)

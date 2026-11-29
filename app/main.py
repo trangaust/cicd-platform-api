@@ -100,9 +100,9 @@ def update_pipeline(
     if not pipeline:
         raise HTTPException(status_code=404, detail="Пайплайн не найден.")
 
-    new_name = payload.name if payload.name is not None else pipeline.name
-    new_config = payload.config if payload.config is not None else pipeline.config
-    new_format = (
+    new_name = str(payload.name if payload.name is not None else pipeline.name)
+    new_config = str(payload.config if payload.config is not None else pipeline.config)
+    new_format = str(
         payload.config_format
         if payload.config_format is not None
         else pipeline.config_format
@@ -118,9 +118,9 @@ def update_pipeline(
             },
         )
 
-    pipeline.name = new_name
-    pipeline.config = new_config
-    pipeline.config_format = new_format.lower()
+    pipeline.name = new_name  # type: ignore[assignment]
+    pipeline.config = new_config  # type: ignore[assignment]
+    pipeline.config_format = new_format.lower()  # type: ignore[assignment]
     pipeline.steps.clear()
     for step_data in check.steps:
         pipeline.steps.append(Step(**step_data))
@@ -279,7 +279,8 @@ def get_metrics(db: Session = Depends(get_db)):
     statuses = ["PENDING", "RUNNING", "SUCCESS", "FAILED", "CANCELLED"]
     by_status = {st: 0 for st in statuses}
     for b in all_builds:
-        by_status[b.status] = by_status.get(b.status, 0) + 1
+        st_key = str(b.status)
+        by_status[st_key] = by_status.get(st_key, 0) + 1
 
     return MetricsResponse(
         pipelines_total=pipelines_total,

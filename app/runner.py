@@ -46,9 +46,9 @@ def execute_next_step(db: Session, build: Build) -> Optional[StepRun]:
     if build.status in ("SUCCESS", "FAILED", "CANCELLED"):
         return None
 
-    if build.status == "PENDING":
-        build.status = "RUNNING"
-        build.started_at = datetime.utcnow()
+    if str(build.status) == "PENDING":
+        build.status = "RUNNING"  # type: ignore[assignment]
+        build.started_at = datetime.utcnow()  # type: ignore[assignment]
 
     next_step = (
         db.query(StepRun)

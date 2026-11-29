@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -94,6 +94,18 @@ class BuildOut(BaseModel):
 
 class TriggerBuildRequest(BaseModel):
     trigger_type: str = Field(default="MANUAL")
+
+
+class GitPushWebhookRequest(BaseModel):
+    pipeline_name: str = Field(..., min_length=1, max_length=120)
+    branch: str = Field(default="main")
+    commit_sha: Optional[str] = Field(default=None)
+
+
+class MetricsResponse(BaseModel):
+    pipelines_total: int
+    builds_total: int
+    builds_by_status: Dict[str, int]
 
 
 class HealthResponse(BaseModel):

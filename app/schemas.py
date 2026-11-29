@@ -49,6 +49,53 @@ class ValidateConfigResponse(BaseModel):
     errors: List[str] = []
 
 
+class LogEntryOut(BaseModel):
+    id: int
+    step_run_id: int
+    created_at: datetime
+    stream: str
+    message: str
+
+    class Config:
+        from_attributes = True
+
+
+class StepRunOut(BaseModel):
+    id: int
+    build_id: int
+    step_id: int
+    step_name: str
+    image: str
+    command: str
+    position: int
+    status: str
+    exit_code: Optional[int] = None
+    container_id: Optional[str] = None
+    logs: List[LogEntryOut] = []
+
+    class Config:
+        from_attributes = True
+
+
+class BuildOut(BaseModel):
+    id: int
+    pipeline_id: int
+    number: int
+    status: str
+    trigger_type: str
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+    step_runs: List[StepRunOut] = []
+
+    class Config:
+        from_attributes = True
+
+
+class TriggerBuildRequest(BaseModel):
+    trigger_type: str = Field(default="MANUAL")
+
+
 class HealthResponse(BaseModel):
     status: str
     service: str

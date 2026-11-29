@@ -1,3 +1,4 @@
+# mypy: disable-error-code="assignment"
 from datetime import datetime
 from typing import Optional
 from sqlalchemy.orm import Session

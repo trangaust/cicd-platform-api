@@ -1,12 +1,15 @@
-from typing import List
-from fastapi import Depends, FastAPI, HTTPException, status
+from typing import List, Optional
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.database import Base, engine, get_db
-from app.models import Build, Pipeline, Step
+from app.models import Build, LogEntry, Pipeline, Step, StepRun
 from app.runner import cancel_build, create_build_for_pipeline, execute_next_step
 from app.schemas import (
     BuildOut,
+    GitPushWebhookRequest,
     HealthResponse,
+    LogEntryOut,
+    MetricsResponse,
     PipelineCreate,
     PipelineOut,
     PipelineUpdate,
@@ -20,8 +23,8 @@ Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="CI/CD Platform API (Variant 6)",
-    version="0.2.0",
-    description="REST API для сквозных требований Т1, Т2, Т3 (ЛР №3, МГТУ СТАНКИН)",
+    version="0.3.0",
+    description="REST API для сквозных требований Т1, Т2, Т3",
 )
 validator = ConfigValidator()
 
@@ -181,12 +184,44 @@ def list_pipeline_builds(pipeline_id: int, db: Session = Depends(get_db)):
     )
 
 
+@app.get("/builds", response_model=List[BuildOut], tags=["history-and-metrics"])
+def list_builds_history(
+    pipeline_id: Optional[int] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    db: Session = Depends(get_db),
+):
+    query = db.query(Build)
+    if pipeline_id is not None:
+        query = query.filter(Build.pipeline_id == pipeline_id)
+    if status_filter is not None:
+        query = query.filter(Build.status == status_filter.upper())
+    return query.order_by(Build.id.desc()).all()
+
+
 @app.get("/builds/{build_id}", response_model=BuildOut, tags=["builds"])
 def get_build(build_id: int, db: Session = Depends(get_db)):
     build = db.query(Build).filter(Build.id == build_id).first()
     if not build:
         raise HTTPException(status_code=404, detail="Сборка не найдена.")
     return build
+
+
+@app.get(
+    "/builds/{build_id}/logs",
+    response_model=List[LogEntryOut],
+    tags=["history-and-metrics"],
+)
+def get_build_logs(build_id: int, db: Session = Depends(get_db)):
+    build = db.query(Build).filter(Build.id == build_id).first()
+    if not build:
+        raise HTTPException(status_code=404, detail="Сборка не найдена.")
+    return (
+        db.query(LogEntry)
+        .join(StepRun, LogEntry.step_run_id == StepRun.id)
+        .filter(StepRun.build_id == build_id)
+        .order_by(LogEntry.id.asc())
+        .all()
+    )
 
 
 @app.post("/builds/{build_id}/run-next", response_model=BuildOut, tags=["builds"])
@@ -215,3 +250,39 @@ def cancel_active_build(build_id: int, db: Session = Depends(get_db)):
             detail=f"Нельзя отменить сборку со статусом {build.status}.",
         )
     return cancel_build(db, build)
+
+
+@app.post(
+    "/webhooks/git-push",
+    response_model=BuildOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["webhooks"],
+)
+def handle_git_push_webhook(
+    payload: GitPushWebhookRequest, db: Session = Depends(get_db)
+):
+    pipeline = (
+        db.query(Pipeline).filter(Pipeline.name == payload.pipeline_name).first()
+    )
+    if not pipeline:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Пайплайн '{payload.pipeline_name}' не найден.",
+        )
+    return create_build_for_pipeline(db, pipeline, trigger_type="WEBHOOK")
+
+
+@app.get("/metrics", response_model=MetricsResponse, tags=["history-and-metrics"])
+def get_metrics(db: Session = Depends(get_db)):
+    pipelines_total = db.query(Pipeline).count()
+    all_builds = db.query(Build).all()
+    statuses = ["PENDING", "RUNNING", "SUCCESS", "FAILED", "CANCELLED"]
+    by_status = {st: 0 for st in statuses}
+    for b in all_builds:
+        by_status[b.status] = by_status.get(b.status, 0) + 1
+
+    return MetricsResponse(
+        pipelines_total=pipelines_total,
+        builds_total=len(all_builds),
+        builds_by_status=by_status,
+    )

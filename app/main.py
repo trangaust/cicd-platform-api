@@ -1,5 +1,6 @@
 from typing import List, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query, status
+from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy.orm import Session
 from app.database import Base, engine, get_db
 from app.models import Build, LogEntry, Pipeline, Step, StepRun
@@ -26,6 +27,7 @@ app = FastAPI(
     version="0.3.0",
     description="REST API для сквозных требований Т1, Т2, Т3",
 )
+Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=True)
 validator = ConfigValidator()
 
 
@@ -122,6 +124,7 @@ def update_pipeline(
     pipeline.config = new_config  # type: ignore[assignment]
     pipeline.config_format = new_format.lower()  # type: ignore[assignment]
     pipeline.steps.clear()
+    db.flush()
     for step_data in check.steps:
         pipeline.steps.append(Step(**step_data))
 
@@ -272,7 +275,7 @@ def handle_git_push_webhook(
     return create_build_for_pipeline(db, pipeline, trigger_type="WEBHOOK")
 
 
-@app.get("/metrics", response_model=MetricsResponse, tags=["history-and-metrics"])
+@app.get("/platform-metrics", response_model=MetricsResponse, tags=["history-and-metrics"])
 def get_metrics(db: Session = Depends(get_db)):
     pipelines_total = db.query(Pipeline).count()
     all_builds = db.query(Build).all()

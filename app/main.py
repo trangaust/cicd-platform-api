@@ -1,5 +1,8 @@
 from typing import List, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+from ml.digital_twin import digital_twin
 from sqlalchemy.orm import Session
 from app.database import Base, engine, get_db
 from app.models import Build, LogEntry, Pipeline, Step, StepRun
@@ -287,3 +290,97 @@ def get_metrics(db: Session = Depends(get_db)):
         builds_total=len(all_builds),
         builds_by_status=by_status,
     )
+
+
+class PredictRequest(BaseModel):
+    steps_count: int = Field(..., ge=1, le=200, description="Число шагов пайплайна")
+    commands_complexity: float = Field(..., ge=0.1, le=20.0, description="Сложность команд")
+    retry_cycles: int = Field(0, ge=0, le=50, description="Число циклов повторов")
+    concurrent_jobs: int = Field(1, ge=1, le=64, description="Число параллельных задач")
+
+
+@app.post("/predict", tags=["digital-twin"])
+def predict_verification_time(payload: PredictRequest):
+    try:
+        result = digital_twin.predict(
+            steps_count=payload.steps_count,
+            commands_complexity=payload.commands_complexity,
+            retry_cycles=payload.retry_cycles,
+            concurrent_jobs=payload.concurrent_jobs,
+        )
+        return {
+            "inputs": payload.model_dump(),
+            **result,
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Prediction error: {exc}",
+        ) from exc
+
+
+@app.get("/twin", response_class=HTMLResponse, tags=["digital-twin"])
+def digital_twin_page():
+    metrics = digital_twin.metrics
+    r2_val = metrics.r2_test if metrics else 0.0
+    mae_val = metrics.mae_test if metrics else 0.0
+    rmse_val = metrics.rmse_test if metrics else 0.0
+    samples_val = metrics.samples_count if metrics else 1000
+    return f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>Цифровой двойник — Прогноз верификации</title>
+  <style>
+    body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 780px; margin: 40px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }}
+    .card {{ background: #1e293b; border-radius: 12px; padding: 20px; margin-bottom: 20px; }}
+    label {{ display: block; margin-top: 10px; font-size: 14px; color: #cbd5e1; }}
+    input {{ width: 100%; padding: 8px; margin-top: 4px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; }}
+    button {{ margin-top: 16px; padding: 10px 18px; border: none; border-radius: 8px; background: #3b82f6; color: white; font-weight: 600; cursor: pointer; }}
+    .metrics {{ display: flex; gap: 16px; flex-wrap: wrap; }}
+    .pill {{ background: #0f172a; padding: 10px 14px; border-radius: 8px; font-size: 14px; }}
+    pre {{ background: #0f172a; padding: 14px; border-radius: 8px; overflow-x: auto; }}
+  </style>
+</head>
+<body>
+  <h1>Цифровой двойник CI/CD (ЛР №5)</h1>
+  <div class="card">
+    <h3>Метрики модели (тестовая выборка 20%, выборка: {samples_val})</h3>
+    <div class="metrics">
+      <div class="pill">R² (test): <b>{r2_val}</b></div>
+      <div class="pill">MAE (test): <b>{mae_val}s</b></div>
+      <div class="pill">RMSE (test): <b>{rmse_val}s</b></div>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Прогноз времени верификации (/predict)</h3>
+    <form id="twin-form">
+      <label>Число шагов (steps_count): <input type="number" name="steps_count" value="6" min="1" max="200" /></label>
+      <label>Сложность команд (commands_complexity): <input type="number" step="0.1" name="commands_complexity" value="5.5" min="0.1" max="20.0" /></label>
+      <label>Циклы повторов (retry_cycles): <input type="number" name="retry_cycles" value="1" min="0" max="50" /></label>
+      <label>Параллельные задачи (concurrent_jobs): <input type="number" name="concurrent_jobs" value="2" min="1" max="64" /></label>
+      <button type="submit">Рассчитать прогноз</button>
+    </form>
+    <pre id="result">Нажмите «Рассчитать прогноз» для получения результата.</pre>
+  </div>
+  <script>
+    document.getElementById("twin-form").addEventListener("submit", async (e) => {{
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const body = {{
+        steps_count: Number(fd.get("steps_count")),
+        commands_complexity: Number(fd.get("commands_complexity")),
+        retry_cycles: Number(fd.get("retry_cycles")),
+        concurrent_jobs: Number(fd.get("concurrent_jobs"))
+      }};
+      const res = await fetch("/predict", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify(body)
+      }});
+      const data = await res.json();
+      document.getElementById("result").textContent = JSON.stringify(data, null, 2);
+    }});
+  </script>
+</body>
+</html>"""
